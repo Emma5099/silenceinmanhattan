@@ -23,6 +23,41 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+COORD_DECIMALS = 3  # ~100 m
+BOUNDS = (40.68, 40.90, -74.05, -73.88)  # lat_min, lat_max, lng_min, lng_max
+MAX_LABEL_LEN = 64
+MAX_NAME_LEN = 40
+
+
+def round_coord(n: float) -> float:
+    f = 10 ** COORD_DECIMALS
+    return round(float(n) * f) / f
+
+
+def day_bucket(iso: str | None) -> str | None:
+    if not iso:
+        return None
+    s = str(iso)
+    return s[:10] if len(s) >= 10 and s[4] == "-" else None
+
+
+def public_spot(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row.get("id"),
+        "map_id": row.get("map_id") or MANHATTAN_MAP_ID,
+        "contributor_name": row.get("contributor_name"),
+        "lat": round_coord(row["lat"]),
+        "lng": round_coord(row["lng"]),
+        "label": row.get("label"),
+        "score": row.get("score"),
+        "stress": row.get("stress"),
+        "intensity": row.get("intensity"),
+        "rms": row.get("rms"),
+        "color": row.get("color"),
+        "created_on": day_bucket(row.get("created_at")),
+    }
+
+
 @contextmanager
 def connect() -> Iterator[sqlite3.Connection]:
     conn = sqlite3.connect(DB_PATH)
@@ -107,7 +142,7 @@ def list_spots(map_id: str = MANHATTAN_MAP_ID) -> list[dict[str, Any]]:
             """,
             (map_id,),
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [public_spot(dict(r)) for r in rows]
 
 
 def add_spot(
@@ -125,7 +160,18 @@ def add_spot(
     map_id: str = MANHATTAN_MAP_ID,
     spot_id: str | None = None,
 ) -> dict[str, Any]:
-    sid = spot_id or str(uuid.uuid4())
+    # Always mint server IDs — ignore client-provided spot_id to prevent overwrites
+    _ = spot_id
+    sid = str(uuid.uuid4())
+    lat_r = round_coord(lat)
+    lng_r = round_coord(lng)
+    lat_min, lat_max, lng_min, lng_max = BOUNDS
+    if not (lat_min <= lat_r <= lat_max and lng_min <= lng_r <= lng_max):
+        raise ValueError("Coordinates outside the map area")
+    label_s = str(label or "").strip().lower().replace(" ", "_")[:MAX_LABEL_LEN]
+    if not label_s:
+        raise ValueError("label is required")
+    name = (contributor_name or "").strip()[:MAX_NAME_LEN] or None
     created = utc_now()
     with connect() as conn:
         m = conn.execute("SELECT id FROM maps WHERE id = ?", (map_id,)).fetchone()
@@ -142,10 +188,10 @@ def add_spot(
                 sid,
                 map_id,
                 user_id,
-                (contributor_name or "").strip() or None,
-                lat,
-                lng,
-                label,
+                name,
+                lat_r,
+                lng_r,
+                label_s,
                 score,
                 stress,
                 intensity,
@@ -154,30 +200,33 @@ def add_spot(
                 created,
             ),
         )
-    return {
-        "id": sid,
-        "map_id": map_id,
-        "user_id": user_id,
-        "contributor_name": contributor_name,
-        "lat": lat,
-        "lng": lng,
-        "label": label,
-        "score": score,
-        "stress": stress,
-        "intensity": intensity,
-        "rms": rms,
-        "color": color,
-        "created_at": created,
-    }
+    return public_spot(
+        {
+            "id": sid,
+            "map_id": map_id,
+            "user_id": user_id,
+            "contributor_name": name,
+            "lat": lat_r,
+            "lng": lng_r,
+            "label": label_s,
+            "score": score,
+            "stress": stress,
+            "intensity": intensity,
+            "rms": rms,
+            "color": color,
+            "created_at": created,
+        }
+    )
 
 
 def import_spots(spots: list[dict[str, Any]], map_id: str = MANHATTAN_MAP_ID) -> int:
-    """Bulk import (e.g. migrate from browser localStorage). Skips duplicate ids."""
+    """Protected bulk import. Always creates new server IDs; never overwrites."""
+    if len(spots) > 50:
+        raise ValueError("At most 50 spots per import")
     n = 0
     for s in spots:
         try:
             add_spot(
-                spot_id=s.get("id"),
                 lat=float(s["lat"]),
                 lng=float(s["lng"]),
                 label=str(s["label"]),
@@ -190,7 +239,7 @@ def import_spots(spots: list[dict[str, Any]], map_id: str = MANHATTAN_MAP_ID) ->
                 map_id=map_id,
             )
             n += 1
-        except sqlite3.IntegrityError:
+        except (sqlite3.IntegrityError, ValueError, TypeError, KeyError):
             continue
     return n
 

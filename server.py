@@ -11,13 +11,14 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import librosa
 import numpy as np
 import soundfile as sf
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
@@ -493,18 +494,43 @@ def noise_311(
 class SpotIn(BaseModel):
     lat: float
     lng: float
-    label: str
-    score: float | None = None
-    stress: float | None = None
-    intensity: float | None = None
-    rms: float | None = None
-    color: str | None = None
-    contributor_name: str | None = None
+    label: str = Field(..., max_length=64)
+    score: float | None = Field(default=None, ge=0, le=2)
+    stress: float | None = Field(default=None, ge=0, le=2)
+    intensity: float | None = Field(default=None, ge=0, le=2)
+    rms: float | None = Field(default=None, ge=0, le=2)
+    color: str | None = Field(default=None, max_length=16)
+    contributor_name: str | None = Field(default=None, max_length=40)
+    # Accepted for back-compat but ignored — server always mints ids
     id: str | None = None
 
 
 class SpotBatchIn(BaseModel):
-    spots: list[SpotIn] = Field(default_factory=list)
+    spots: list[SpotIn] = Field(default_factory=list, max_length=50)
+
+
+_rate_buckets: dict[str, list[float]] = defaultdict(list)
+_RATE_LIMIT = 12
+_RATE_WINDOW_S = 60.0
+
+
+def _client_ip(request: Request) -> str:
+    xf = request.headers.get("x-forwarded-for") or ""
+    if xf:
+        return xf.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _enforce_rate_limit(request: Request) -> None:
+    ip = _client_ip(request)
+    now = time.time()
+    bucket = _rate_buckets[ip]
+    cutoff = now - _RATE_WINDOW_S
+    while bucket and bucket[0] < cutoff:
+        bucket.pop(0)
+    if len(bucket) >= _RATE_LIMIT:
+        raise HTTPException(429, "Too many requests — try again in a minute.")
+    bucket.append(now)
 
 
 @app.get("/api/spots")
@@ -513,10 +539,10 @@ def get_spots():
 
 
 @app.post("/api/spots")
-def create_spot(spot: SpotIn):
+def create_spot(spot: SpotIn, request: Request):
+    _enforce_rate_limit(request)
     try:
         saved = db.add_spot(
-            spot_id=spot.id,
             lat=spot.lat,
             lng=spot.lng,
             label=spot.label,
@@ -535,10 +561,29 @@ def create_spot(spot: SpotIn):
 
 
 @app.post("/api/spots/import")
-def import_spots(batch: SpotBatchIn):
-    """Migrate browser localStorage spots into the shared database."""
-    payload = [s.model_dump() for s in batch.spots]
-    n = db.import_spots(payload)
+def import_spots(
+    batch: SpotBatchIn,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_import_secret: str | None = Header(default=None, alias="X-Import-Secret"),
+):
+    """Disabled unless SPOTS_IMPORT_SECRET is set. Never overwrites; server IDs only."""
+    secret = os.environ.get("SPOTS_IMPORT_SECRET")
+    if not secret:
+        raise HTTPException(404, "Not found")
+    token = None
+    if x_import_secret:
+        token = x_import_secret
+    elif authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    if token != secret:
+        raise HTTPException(404, "Not found")
+    _enforce_rate_limit(request)
+    try:
+        payload = [s.model_dump() for s in batch.spots]
+        n = db.import_spots(payload)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return {"imported": n, "count": db.spot_count()}
 
 
