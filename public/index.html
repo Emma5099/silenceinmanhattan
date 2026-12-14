@@ -71,33 +71,90 @@
     transform-origin: 0 0;
   }
 
-  #brand {
-    position: absolute; top: 28px; left: 76px; z-index: 800;
+  #intro {
+    position: absolute; inset: 0; z-index: 2000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 32px;
+    background: #0b0e14;
+    cursor: pointer;
+    transition: opacity 0.9s ease, visibility 0.9s ease;
+  }
+  #intro.done {
+    opacity: 0;
+    visibility: hidden;
     pointer-events: none;
-    max-width: min(460px, calc(100vw - 96px));
   }
-  #brand h1 {
+  #intro p {
     margin: 0;
+    max-width: 22ch;
     font-family: var(--font-display);
-    font-weight: 600;
-    font-size: clamp(34px, 4.8vw, 52px);
-    letter-spacing: -0.045em;
-    line-height: 0.98;
-    color: #ffffff;
-    text-shadow: 0 1px 18px rgba(0, 0, 0, 0.55);
+    font-weight: 500;
+    font-size: clamp(22px, 4.2vw, 36px);
+    letter-spacing: -0.035em;
+    line-height: 1.25;
+    color: rgba(255, 255, 255, 0.92);
+    text-align: center;
+    opacity: 0;
+    transform: translateY(10px);
+    animation: introIn 1.1s ease 0.25s forwards;
   }
-  #brand p {
-    margin: 12px 0 0;
+  #intro.leaving p {
+    animation: introOut 0.7s ease forwards;
+  }
+  @keyframes introIn {
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes introOut {
+    to { opacity: 0; transform: translateY(-6px); }
+  }
+  #intro .hint {
+    position: absolute;
+    bottom: 36px;
+    left: 0; right: 0;
+    text-align: center;
     font-family: var(--font-ui);
-    font-style: normal;
-    font-weight: 400;
-    font-size: clamp(13px, 1.4vw, 15px);
-    letter-spacing: -0.01em;
-    line-height: 1.45;
-    color: rgba(255, 255, 255, 0.78);
-    max-width: 32ch;
-    text-shadow: 0 1px 12px rgba(0, 0, 0, 0.5);
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.35);
+    opacity: 0;
+    animation: introIn 0.8s ease 1.4s forwards;
   }
+
+  #uiChrome {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.7s ease 0.15s;
+  }
+  #uiChrome.ready {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  #btnPanelToggle {
+    position: absolute; top: 24px; right: 24px; z-index: 810;
+    display: none;
+    border: 1px solid var(--line);
+    background: var(--wash);
+    color: var(--ink);
+    border-radius: 0;
+    padding: 10px 14px;
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    cursor: pointer;
+    backdrop-filter: blur(12px);
+  }
+  #btnPanelToggle:hover {
+    border-color: rgba(122, 176, 240, 0.45);
+    color: #fff;
+  }
+  body.panel-hidden #btnPanelToggle { display: inline-flex; }
+  body.panel-hidden #panel { display: none; }
 
   #panel {
     position: absolute; top: 24px; right: 24px; z-index: 800;
@@ -109,14 +166,36 @@
     backdrop-filter: blur(14px);
     color: var(--ink);
   }
+  #panel .panel-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 6px;
+  }
   #panel h2 {
-    margin: 0 0 6px;
+    margin: 0;
     font-family: var(--font-ui);
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.14em;
     text-transform: uppercase;
   }
+  #btnPanelHide {
+    flex-shrink: 0;
+    margin: -4px -6px 0 0;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--font-ui);
+    font-size: 18px;
+    line-height: 1;
+    width: 28px;
+    height: 28px;
+    cursor: pointer;
+    padding: 0;
+  }
+  #btnPanelHide:hover { color: var(--ink); }
   #panel .hint {
     margin: 0 0 18px;
     font-size: 12px;
@@ -410,9 +489,6 @@
   }
 
   @media (max-width: 720px) {
-    #brand { top: 14px; left: 52px; }
-    #brand h1 { font-size: clamp(28px, 8vw, 40px); }
-    #brand p { font-size: 14px; margin-top: 10px; }
     #panel {
       top: auto; bottom: 0; right: 0; left: 0;
       width: 100%;
@@ -420,7 +496,11 @@
       border-left: none; border-right: none; border-bottom: none;
       backdrop-filter: blur(16px);
     }
-    #legend { left: 14px; bottom: auto; top: 92px; width: min(180px, calc(100vw - 100px)); }
+    #btnPanelToggle {
+      top: auto; bottom: 18px; right: 18px;
+    }
+    body.panel-hidden #spotCount { bottom: auto; top: 14px; right: 14px; }
+    #legend { left: 14px; bottom: auto; top: 24px; width: min(180px, calc(100vw - 100px)); }
     #spotCount { bottom: auto; top: 14px; right: 14px; }
   }
 </style>
@@ -430,13 +510,19 @@
   <div id="map"></div>
   <canvas id="watercolor"></canvas>
 
-  <div id="brand">
-    <h1>Silence in NYC</h1>
+  <div id="intro" role="button" tabindex="0" aria-label="Enter the map">
     <p>New York I love you but I need some silence right now</p>
+    <span class="hint">Tap to enter</span>
   </div>
 
+  <div id="uiChrome">
+  <button type="button" id="btnPanelToggle" aria-label="Show add sound panel">Add sound</button>
+
   <aside id="panel">
-    <h2>Add a sound</h2>
+    <div class="panel-top">
+      <h2>Add a sound</h2>
+      <button type="button" id="btnPanelHide" aria-label="Hide panel">&times;</button>
+    </div>
     <p class="hint">Place yourself, add a voice note, paint.</p>
 
     <div class="step">
@@ -515,6 +601,7 @@
       <button class="modal-cancel" type="button" id="downloadCancel">Cancel</button>
     </div>
   </div>
+  </div><!-- #uiChrome -->
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -1725,11 +1812,6 @@
     }
     ex.restore();
 
-    ex.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ex.fillStyle = mode === "white" ? "rgba(17,17,17,.88)" : "rgba(255,255,255,.92)";
-    ex.font = "600 28px 'Space Grotesk', system-ui, sans-serif";
-    ex.fillText("Silence in NYC", 24, 40);
-
     const suffix = mode === "white" ? "white" : mode === "canvas" ? "black-canvas" : "black";
     const a = document.createElement("a");
     a.download = `silence-in-nyc-${suffix}.png`;
@@ -1773,6 +1855,38 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
   }
+
+  const intro = document.getElementById("intro");
+  const uiChrome = document.getElementById("uiChrome");
+  let introDone = false;
+
+  function finishIntro() {
+    if (introDone) return;
+    introDone = true;
+    intro.classList.add("leaving");
+    window.setTimeout(() => {
+      intro.classList.add("done");
+      uiChrome.classList.add("ready");
+      map.invalidateSize();
+      schedulePaint();
+    }, 700);
+  }
+
+  intro.addEventListener("click", finishIntro);
+  intro.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      finishIntro();
+    }
+  });
+  // Auto-enter after the line has time to settle
+  window.setTimeout(finishIntro, 3800);
+
+  function setPanelHidden(hidden) {
+    document.body.classList.toggle("panel-hidden", hidden);
+  }
+  document.getElementById("btnPanelHide").addEventListener("click", () => setPanelHidden(true));
+  document.getElementById("btnPanelToggle").addEventListener("click", () => setPanelHidden(false));
 
   resizeCanvas();
   map.setView(MANHATTAN.center, 13);
