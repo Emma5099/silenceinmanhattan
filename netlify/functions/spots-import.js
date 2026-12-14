@@ -1,6 +1,23 @@
-const { json, cors, readSpots, writeSpots } = require("../lib/spots");
-const { randomUUID } = require("crypto");
+const {
+  json,
+  cors,
+  readSpots,
+  writeSpots,
+  publicSpot,
+  normalizeNewSpot,
+  bodyTooLarge,
+  enforceRateLimit,
+  importAuthorized,
+  MAX_IMPORT_SPOTS,
+  MAX_IMPORT_BODY_BYTES,
+} = require("../lib/spots");
 
+/**
+ * Bulk import is disabled unless SPOTS_IMPORT_SECRET is set in Netlify env.
+ * Call with Authorization: Bearer <secret> or X-Import-Secret: <secret>.
+ * Even when enabled: capped batch size, validation, rate limit, no overwrites,
+ * server-generated IDs only.
+ */
 exports.handler = async (event) => {
   const preflight = cors(event);
   if (preflight) return preflight;
@@ -9,39 +26,60 @@ exports.handler = async (event) => {
     return json(405, { detail: "Method not allowed" });
   }
 
-  try {
-    const body = JSON.parse(event.body || "{}");
-    const incoming = Array.isArray(body.spots) ? body.spots : [];
-    const spots = await readSpots(event);
-    const byId = new Map(spots.map((s) => [s.id, s]));
-    let imported = 0;
+  if (!importAuthorized(event)) {
+    return json(404, { detail: "Not found" });
+  }
 
-    for (const s of incoming) {
-      if (s == null || s.lat == null || s.lng == null || !s.label) continue;
-      const id = s.id || randomUUID();
-      if (byId.has(id)) continue;
-      const saved = {
-        id,
-        map_id: "manhattan",
-        user_id: s.user_id || null,
-        contributor_name: (s.contributor_name || "").trim() || null,
-        lat: Number(s.lat),
-        lng: Number(s.lng),
-        label: String(s.label),
-        score: s.score ?? null,
-        stress: s.stress ?? null,
-        intensity: s.intensity ?? null,
-        rms: s.rms ?? null,
-        color: s.color ?? null,
-        created_at: s.created_at || new Date().toISOString(),
-      };
-      byId.set(id, saved);
+  if (bodyTooLarge(event, MAX_IMPORT_BODY_BYTES)) {
+    return json(413, { detail: "Request body too large" });
+  }
+
+  const rate = await enforceRateLimit(event, { max: 6 });
+  if (rate.limited) return rate.response;
+
+  try {
+    let body;
+    try {
+      body = JSON.parse(event.body || "{}");
+    } catch (_) {
+      return json(400, { detail: "Invalid JSON" });
+    }
+
+    const incoming = Array.isArray(body.spots) ? body.spots : null;
+    if (!incoming) return json(400, { detail: "spots array is required" });
+    if (incoming.length > MAX_IMPORT_SPOTS) {
+      return json(400, {
+        detail: `At most ${MAX_IMPORT_SPOTS} spots per import`,
+      });
+    }
+
+    const spots = await readSpots(event);
+    const existingIds = new Set(spots.map((s) => s.id));
+    let imported = 0;
+    const errors = [];
+
+    for (let i = 0; i < incoming.length; i++) {
+      const { spot, error } = normalizeNewSpot(incoming[i]);
+      if (error) {
+        errors.push({ index: i, detail: error });
+        continue;
+      }
+      if (existingIds.has(spot.id)) {
+        errors.push({ index: i, detail: "id collision" });
+        continue;
+      }
+      existingIds.add(spot.id);
+      spots.push(spot);
       imported += 1;
     }
 
-    const next = Array.from(byId.values());
-    await writeSpots(event, next);
-    return json(200, { imported, count: next.length });
+    await writeSpots(event, spots);
+    return json(200, {
+      imported,
+      count: spots.length,
+      errors: errors.slice(0, 20),
+      spots: spots.slice(-imported).map(publicSpot),
+    });
   } catch (err) {
     return json(500, { detail: err.message || "Import failed" });
   }

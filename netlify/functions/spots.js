@@ -1,5 +1,14 @@
-const { json, cors, readSpots, writeSpots } = require("../lib/spots");
-const { randomUUID } = require("crypto");
+const {
+  json,
+  cors,
+  readSpots,
+  writeSpots,
+  publicSpot,
+  normalizeNewSpot,
+  bodyTooLarge,
+  enforceRateLimit,
+  MAX_BODY_BYTES,
+} = require("../lib/spots");
 
 exports.handler = async (event) => {
   const preflight = cors(event);
@@ -9,7 +18,8 @@ exports.handler = async (event) => {
     if (event.httpMethod === "GET") {
       try {
         const spots = await readSpots(event);
-        return json(200, { spots, count: spots.length });
+        const pub = spots.map(publicSpot);
+        return json(200, { spots: pub, count: pub.length });
       } catch (err) {
         // Don't block the map UI if Blobs isn't ready yet
         return json(200, {
@@ -21,38 +31,32 @@ exports.handler = async (event) => {
     }
 
     if (event.httpMethod === "POST") {
-      const body = JSON.parse(event.body || "{}");
-      if (
-        typeof body.lat !== "number" ||
-        typeof body.lng !== "number" ||
-        typeof body.label !== "string"
-      ) {
-        return json(400, { detail: "lat, lng, and label are required" });
+      if (bodyTooLarge(event, MAX_BODY_BYTES)) {
+        return json(413, { detail: "Request body too large" });
       }
 
+      const rate = await enforceRateLimit(event);
+      if (rate.limited) return rate.response;
+
+      let body;
+      try {
+        body = JSON.parse(event.body || "{}");
+      } catch (_) {
+        return json(400, { detail: "Invalid JSON" });
+      }
+
+      const { spot, error } = normalizeNewSpot(body);
+      if (error) return json(400, { detail: error });
+
       const spots = await readSpots(event);
-      const saved = {
-        id: body.id || randomUUID(),
-        map_id: "manhattan",
-        user_id: body.user_id || null,
-        contributor_name: (body.contributor_name || "").trim() || null,
-        lat: body.lat,
-        lng: body.lng,
-        label: body.label,
-        score: body.score ?? null,
-        stress: body.stress ?? null,
-        intensity: body.intensity ?? null,
-        rms: body.rms ?? null,
-        color: body.color ?? null,
-        created_at: new Date().toISOString(),
-      };
+      // Never overwrite — IDs are always fresh, but guard anyway
+      if (spots.some((s) => s.id === spot.id)) {
+        return json(409, { detail: "Spot id already exists" });
+      }
 
-      const idx = spots.findIndex((s) => s.id === saved.id);
-      if (idx >= 0) spots[idx] = { ...spots[idx], ...saved };
-      else spots.push(saved);
-
+      spots.push(spot);
       await writeSpots(event, spots);
-      return json(200, saved);
+      return json(201, publicSpot(spot));
     }
 
     return json(405, { detail: "Method not allowed" });

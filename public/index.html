@@ -1052,17 +1052,33 @@
   }
 
   async function persistSpot(spot) {
-    cacheSpotsLocally();
+    // Never send a client id — the server mints ids and refuses overwrites
+    const payload = {
+      lat: spot.lat,
+      lng: spot.lng,
+      label: spot.label,
+      score: spot.score,
+      stress: spot.stress,
+      intensity: spot.intensity,
+      rms: spot.rms,
+      color: spot.color,
+      contributor_name: spot.contributor_name || undefined,
+    };
     const res = await fetch(apiUrl("/api/spots"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(spot),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || res.statusText || "Save failed");
     }
-    return res.json();
+    const saved = await res.json();
+    if (saved && saved.id) spot.id = saved.id;
+    if (typeof saved.lat === "number") spot.lat = saved.lat;
+    if (typeof saved.lng === "number") spot.lng = saved.lng;
+    cacheSpotsLocally();
+    return saved;
   }
 
   async function loadSpotsFromServer() {
@@ -1645,7 +1661,7 @@
 
       const color = data.color || "#FFE566";
       const spot = {
-        id: crypto.randomUUID(),
+        id: `local-${Date.now()}`,
         lat: place.lat,
         lng: place.lng,
         color,
@@ -1938,18 +1954,39 @@
     try {
       const [serverSpots] = await Promise.all([
         loadSpotsFromServer().then(async (initial) => {
+          // Public bulk import is disabled. Merge local-only paints by
+          // posting a small batch one-by-one through the secure create API.
           let serverSpots = initial;
           const localRaw = localStorage.getItem(STORAGE_KEY);
           if (localRaw) {
             try {
               const localSpots = JSON.parse(localRaw);
               if (Array.isArray(localSpots) && localSpots.length) {
-                await fetch(apiUrl("/api/spots/import"), {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ spots: localSpots }),
-                });
-                serverSpots = await loadSpotsFromServer();
+                const serverKeys = new Set(
+                  serverSpots.map((s) => `${Number(s.lat).toFixed(3)}:${Number(s.lng).toFixed(3)}:${s.label}`)
+                );
+                const pending = localSpots.filter((s) => {
+                  if (s == null || s.lat == null || s.lng == null || !s.label) return false;
+                  const key = `${Number(s.lat).toFixed(3)}:${Number(s.lng).toFixed(3)}:${s.label}`;
+                  return !serverKeys.has(key);
+                }).slice(0, 10);
+                for (const s of pending) {
+                  try {
+                    await persistSpot({
+                      lat: s.lat,
+                      lng: s.lng,
+                      label: s.label,
+                      score: s.score,
+                      stress: s.stress,
+                      intensity: s.intensity,
+                      rms: s.rms,
+                      color: s.color,
+                    });
+                  } catch (_) {
+                    break; // rate limit / offline — stop migrating this session
+                  }
+                }
+                if (pending.length) serverSpots = await loadSpotsFromServer();
               }
             } catch (_) {}
           }
